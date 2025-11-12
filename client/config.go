@@ -79,6 +79,16 @@ type Config struct {
 	// Tunnel is the name of the SSH tunnel to use for the client
 	Tunnel string `yaml:"tunnel,omitempty"`
 
+	// DisableKeepAlives determines whether to disable HTTP keep-alive (persistent connections)
+	// When true, each HTTP request will use a new connection
+	// Useful for preventing stale connections during rolling updates with load balancers
+	DisableKeepAlives bool `yaml:"disable-keep-alive,omitempty"`
+
+	// IdleConnectionTimeout is the maximum amount of time an idle connection will remain open
+	// If not specified, defaults to 90 seconds (Go's default)
+	// Set to a lower value (e.g. 30s) to prevent stale connections during rolling updates
+	IdleConnectionTimeout time.Duration `yaml:"idle-connection-timeout,omitempty"`
+
 	// ResolvedTunnel is the resolved SSH tunnel for this specific Config
 	ResolvedTunnel *sshtunnel.SSHTunnel `yaml:"-"`
 
@@ -219,14 +229,20 @@ func (c *Config) getHTTPClient() *http.Client {
 		tlsConfig = configureTLS(tlsConfig, *c.TLS)
 	}
 	if c.httpClient == nil {
+		transport := &http.Transport{
+			MaxIdleConns:        100,
+			MaxIdleConnsPerHost: 20,
+			Proxy:               http.ProxyFromEnvironment,
+			TLSClientConfig:     tlsConfig,
+			DisableKeepAlives:   c.DisableKeepAlives,
+		}
+		// Set idle connection timeout if specified
+		if c.IdleConnectionTimeout > 0 {
+			transport.IdleConnTimeout = c.IdleConnectionTimeout
+		}
 		c.httpClient = &http.Client{
-			Timeout: c.Timeout,
-			Transport: &http.Transport{
-				MaxIdleConns:        100,
-				MaxIdleConnsPerHost: 20,
-				Proxy:               http.ProxyFromEnvironment,
-				TLSClientConfig:     tlsConfig,
-			},
+			Timeout:   c.Timeout,
+			Transport: transport,
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				if c.IgnoreRedirect {
 					// Don't follow redirects
